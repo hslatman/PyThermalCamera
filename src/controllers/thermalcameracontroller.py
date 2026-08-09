@@ -2,6 +2,7 @@ import logging
 
 import cv2, time, os, sys, numpy as np
 from numpy.typing import NDArray
+from src.capture.factory import createFrameSource
 from src.capture.framelayout import splitFrameData
 from src.enums.ThermalByteOrderEnum import ThermalByteOrder
 from src.defaults.values import *
@@ -20,7 +21,8 @@ class ThermalCameraController:
                  device_index: int = DEFAULT_VIDEO_DEVICE_INDEX,
                  environment: EnvInfo = EnvInfo(),
                  mediaOutputPath: str = DEFAULT_MEDIA_OUTPUT_PATH,
-                 temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS):
+                 temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
+                 ffmpegPath: str | None = None):
         self.logger = logger
         self.logger.info(f"Initializing ThermalCameraController for device '{device.name}' at index {device_index}")
         
@@ -62,12 +64,12 @@ class ThermalCameraController:
             , temperatureUnit=self._temperatureUnit
             , reverseOutput=self._deviceInfo.misc.reverse_output)
         
-        # OpenCV init
-        self._cap = None
+        # Capture init
+        self._ffmpegPath = ffmpegPath
+        self._frameSource = None
         self._videoOut = None
         self._didLogFrameLayoutWarning = False
         self._frameLayoutWarningState: dict = {}
-        self._captureBackend = None
         self._didLogThermalByteOrder = False
 
         self.logger.info("ThermalCameraController initialized successfully")
@@ -176,7 +178,7 @@ class ThermalCameraController:
         self._videoOut = cv2.VideoWriter(
             f"{self._mediaOutputPath}/{currentTimeStr}-output.avi",
             cv2.VideoWriter_fourcc(*'YUY2'),
-            self._deviceInfo.fps,
+            self._deviceInfo.specs.imaging.frame_rate_hz,
             (self._guiController.scaledWidth, self._guiController.scaledHeight))
         return self._videoOut
     
@@ -296,18 +298,20 @@ class ThermalCameraController:
         self.logger.info("Beginning ThermalCameraController run.")
         
         # Initialize video
-        self._cap = self._openCapture()
-        if self._cap is None or not self._cap.isOpened():
-            self.logger.critical(f"Failed to open video capture on device index {self._deviceIndex}. No backends produced a usable raw frame.")
-            raise RuntimeError(f"Failed to open video device index {self._deviceIndex}")
-        # Ensure our settings are applied even if the backend changes behavior after opening.
-        self._configureCapture(self._cap)
+        self._frameSource = createFrameSource(
+            deviceInfo=self._deviceInfo,
+            deviceIndex=self._deviceIndex,
+            environment=self._env,
+            logger=self.logger,
+            ffmpegPath=self._ffmpegPath)
+        self._frameSource.open()
+        self.logger.info(f"Capture opened using the {self._frameSource.backendName} backend.")
 
         # Start main runtime loop
         self.logger.info("Starting main runtime loop")
-        while(self._cap.isOpened()):
-            ret, frame = self._cap.read()
-            if ret == True:
+        while self._frameSource.isOpen:
+            frame = self._frameSource.read()
+            if frame is not None:
                 # Split frame into two parts: image data and thermal data
                 imdata, thdata = self._splitFrameData(frame)
                 if imdata is None or thdata is None or thdata.size == 0:
@@ -362,6 +366,7 @@ class ThermalCameraController:
                     self.logger.info("Quit key pressed. Exiting main loop.")
                     if self._isRecording == True:
                         self._videoOut.release()
+                    self._frameSource.release()
                     return
 
                 self._checkForKeyPress(keyPress=keyPress, img=heatmap)
