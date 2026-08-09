@@ -155,13 +155,19 @@ class ThermalCameraController:
             self._guiController.temperatureUnitSymbol = self._temperatureUnitSymbol
         
         ### RECORDING/MEDIA CONTROLS
-        if keyPress == ord(KEY_RECORD) and self._isRecording == False: # Start recording
+        if keyPress == ord(KEY_RECORD) and not self._isRecording: # Start recording
             self._videoOut = self._record()
-            self._isRecording = DEFAULT_RECORDING_STATE
+            self._isRecording = True
             self._guiController.recordingStartTime = time.time()
-            
-        if keyPress == ord(KEY_STOP): # Stop recording
-            self._isRecording = not DEFAULT_RECORDING_STATE
+
+        if keyPress == ord(KEY_STOP) and self._isRecording: # Stop recording
+            self._isRecording = False
+            # Release the writer here rather than only on quit, otherwise the AVI is not
+            # finalized until the program exits and a stopped recording stays unplayable.
+            if self._videoOut is not None:
+                self._videoOut.release()
+                self._videoOut = None
+            self.logger.info("Stopped recording.")
             self._guiController.recordingDuration = DEFAULT_RECORDING_DURATION
 
         if keyPress == ord(KEY_SNAPSHOT): # Take a snapshot

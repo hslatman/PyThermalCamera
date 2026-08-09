@@ -150,17 +150,23 @@ class FfmpegFrameSource(FrameSource):
         if stream is None:
             return
 
-        for rawLine in iter(stream.readline, b""):
-            if self._stopEvent.is_set():
-                break
-            line = rawLine.decode("utf-8", errors="replace").rstrip()
-            if not line:
-                continue
-            self.logger.debug(f"ffmpeg: {line}")
-            with self._stderrLock:
-                self._stderrLines.append(line)
-                if len(self._stderrLines) > STDERR_TAIL_LINES * 2:
-                    del self._stderrLines[:-STDERR_TAIL_LINES]
+        try:
+            for rawLine in iter(stream.readline, b""):
+                if self._stopEvent.is_set():
+                    break
+                line = rawLine.decode("utf-8", errors="replace").rstrip()
+                if not line:
+                    continue
+                self.logger.debug(f"ffmpeg: {line}")
+                with self._stderrLock:
+                    self._stderrLines.append(line)
+                    if len(self._stderrLines) > STDERR_TAIL_LINES * 2:
+                        del self._stderrLines[:-STDERR_TAIL_LINES]
+        except (ValueError, OSError) as error:
+            # release() closes the pipes to unblock ffmpeg, which makes an in-flight
+            # readline fail. That is a normal part of shutdown, not an error.
+            if not self._stopEvent.is_set():
+                self.logger.warning(f"ffmpeg stderr stream failed: {error}")
 
     def _readerLoop(self) -> None:
         """
@@ -172,7 +178,15 @@ class FfmpegFrameSource(FrameSource):
         stream = self._process.stdout
 
         while not self._stopEvent.is_set():
-            buffer = readExactly(stream, self._frameBytes)
+            try:
+                buffer = readExactly(stream, self._frameBytes)
+            except (ValueError, OSError) as error:
+                # release() closes the pipes to unblock ffmpeg, which makes an in-flight
+                # read fail. That is a normal part of shutdown, not an error.
+                if not self._stopEvent.is_set():
+                    self.logger.warning(f"ffmpeg stdout stream failed: {error}")
+                break
+
             if buffer is None:
                 self.logger.info("ffmpeg stdout ended; stopping reader loop.")
                 break
