@@ -11,8 +11,15 @@ def addGlobalArgs(parser: ArgumentParser) -> None:
         , dest="device_index"
         , type=int
         , default=DEFAULT_VIDEO_DEVICE_INDEX
-        , help=f"VideoDevice index from OpenCV. Default is {DEFAULT_VIDEO_DEVICE_INDEX}.")
-    
+        , help=f"Index of the video capture device. On Windows and Linux this is the OpenCV device index; on macOS it is the AVFoundation device index, which is often not 0. Run the 'cameras' subcommand on macOS to see the indices. Default is {DEFAULT_VIDEO_DEVICE_INDEX}.")
+
+    parser.add_argument(
+        "--ffmpeg-path"
+        , dest="ffmpeg_path"
+        , type=str
+        , default=None
+        , help="Path to an ffmpeg binary to use for capture on macOS. If omitted, the binary bundled with imageio-ffmpeg is used, falling back to any ffmpeg on PATH.")
+
     parser.add_argument(
         "-d"
         , "--debug"
@@ -67,8 +74,14 @@ def createParser() -> ArgumentParser:
 
     parserList = parserSubcommands.add_parser(
         name="list"
-        , help="Lists all available video devices and their indices."
-        , description="Lists all available video devices and their indices. This can be used to determine the correct device index to use with the --device-index argument.")
+        , help="Lists all supported camera models with pre-configured JSON files."
+        , description="Lists all supported camera models found in the devices/ folder, along with their specifications.")
     addGlobalArgs(parserList)
+
+    parserCameras = parserSubcommands.add_parser(
+        name="cameras"
+        , help="Lists the video capture devices connected to this computer and their indices."
+        , description="Lists the video capture devices connected to this computer and their indices, for use with the --device-index argument. Currently supported on macOS only.")
+    addGlobalArgs(parserCameras)
 
     return parser
