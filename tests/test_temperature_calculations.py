@@ -29,6 +29,7 @@ class TemperatureCalculationTests(unittest.TestCase):
         self.controller.logger = createSilentLogger("TemperatureCalculationTests")
         self.controller._deviceInfo = DeviceInfo.createFromJson(TS001_JSON_PATH)
         self.controller._didLogFrameLayoutWarning = False
+        self.controller._frameLayoutWarningState = {}
         self.controller._didLogThermalByteOrder = False
         self._width = self.controller._deviceInfo.specs.imaging.ir_resolution_width_px
         self._height = self.controller._deviceInfo.specs.imaging.ir_resolution_height_px

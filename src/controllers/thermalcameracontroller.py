@@ -2,6 +2,7 @@ import logging
 
 import cv2, time, os, sys, numpy as np
 from numpy.typing import NDArray
+from src.capture.framelayout import splitFrameData
 from src.enums.ThermalByteOrderEnum import ThermalByteOrder
 from src.defaults.values import *
 from src.defaults.keybinds import *
@@ -65,6 +66,7 @@ class ThermalCameraController:
         self._cap = None
         self._videoOut = None
         self._didLogFrameLayoutWarning = False
+        self._frameLayoutWarningState: dict = {}
         self._captureBackend = None
         self._didLogThermalByteOrder = False
 
@@ -277,135 +279,15 @@ class ThermalCameraController:
         """
         Splits frame into visible-image and thermal-data halves, handling backend-specific layouts.
         """
-        self.logger.debug(f"Splitting frame data with shape {frame.shape} and dtype {frame.dtype}")
-        if frame is None or frame.size == 0:
-            self.logger.warning("Received empty frame. Cannot split frame data.")
-            return None, None
-
-        parsedFrame = frame
-
-        # If OpenCV has already converted to BGR/RGB (3 channels) we can no longer recover thermal bytes.
-        # Fail fast with a clear warning rather than producing nonsense temperatures.
-        if parsedFrame.ndim == 3 and parsedFrame.shape[2] != 2:
-            if logWarnings and not self._didLogFrameLayoutWarning:
-                self.logger.warning(
-                    "OpenCV returned a converted frame (not raw YUY2). "
-                    f"shape={parsedFrame.shape}, dtype={parsedFrame.dtype}. "
-                    "Thermal bytes are not available; try a different backend (DSHOW vs MSMF) or disable RGB conversion."
-                )
-                self._didLogFrameLayoutWarning = True
-            return None, None
-
-        totalRows = self._deviceInfo.specs.imaging.ir_resolution_height_px * 2
-
-        # Some Linux/V4L2 paths can expose packed YUY2 as a 2D uint16 image
-        # where each uint16 encodes the two bytes we need for thermal decoding.
-        if parsedFrame.ndim == 2 and parsedFrame.dtype == np.uint16:
-            rows, cols = parsedFrame.shape
-            if rows >= totalRows and cols >= self._deviceInfo.specs.imaging.ir_resolution_width_px:
-                parsedFrame = parsedFrame.view(np.uint8).reshape(rows, cols, 2)
-
-        # Some backends return flattened buffers (often with padded row stride).
-        if parsedFrame.ndim == 2:
-            flattened = parsedFrame.reshape(-1)
-            if flattened.size % totalRows == 0:
-                bytesPerRow = flattened.size // totalRows
-                if bytesPerRow % 2 == 0:
-                    pixelsPerRow = bytesPerRow // 2
-                    if pixelsPerRow >= self._deviceInfo.specs.imaging.ir_resolution_width_px:
-                        parsedFrame = flattened.reshape((totalRows, pixelsPerRow, 2))
-                        parsedFrame = parsedFrame[:, :self._deviceInfo.specs.imaging.ir_resolution_width_px, :]
-
-        if parsedFrame.ndim == 3 and parsedFrame.shape[0] >= totalRows:
-            imageData = parsedFrame[:self._deviceInfo.specs.imaging.ir_resolution_height_px, :, :]
-            thermalData = parsedFrame[self._deviceInfo.specs.imaging.ir_resolution_height_px:self._deviceInfo.specs.imaging.ir_resolution_height_px * 2, :, :]
-            return imageData, thermalData
-
-        if parsedFrame.ndim == 3 and parsedFrame.shape[0] >= 2:
-            imageData, thermalData = np.array_split(parsedFrame, 2, axis=0)
-            return imageData, thermalData
-
-        if logWarnings and not self._didLogFrameLayoutWarning:
-            self.logger.warning(f"Unsupported frame layout from OpenCV: shape={parsedFrame.shape}, dtype={parsedFrame.dtype}")
-            self._didLogFrameLayoutWarning = True
-
-        return None, None
-
-    def _configureCapture(self, cap: cv2.VideoCapture) -> None:
-        """Apply capture properties required to preserve thermal bytes."""
-        self.logger.info(f"Configuring video capture with backend {self._captureBackend} to preserve thermal data")
-
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'YUY2'))
-        # Keep raw bytes; many platforms treat any non-zero as True.
-        cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._deviceInfo.specs.imaging.ir_resolution_width_px)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._deviceInfo.specs.imaging.ir_resolution_height_px * 2)
-        cap.set(cv2.CAP_PROP_FPS, self._deviceInfo.specs.imaging.frame_rate_hz)
-
-    def _openCapture(self) -> cv2.VideoCapture:
-        """
-        Opens the video capture and verifies we can read raw (2-channel) frames.
-
-        On Windows especially, some backends ignore CAP_PROP_CONVERT_RGB and return 3-channel BGR,
-        which destroys the thermal data. We probe a few backends and only accept one that yields
-        a splittable frame with a 2-channel layout.
-        """
-        self.logger.info("Opening video capture and searching for a backend that provides raw thermal data frames")
-
-        backends: list[int]
-        if sys.platform.startswith("win"):
-            backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
-        elif self._env.isPi:
-            # Prefer V4L2 on Pi/Linux to preserve raw YUY2 bytes.
-            backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
-        else:
-            backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
-
-        lastOpenedCap: cv2.VideoCapture | None = None
-        lastBackend: int | None = None
-
-        for backend in backends:
-            if self._env.isPi:
-                # On the Pi, we have to use the V4L2 backend to get raw frames
-                cap = cv2.VideoCapture(f"/dev/video{self._deviceIndex}", backend)
-            else:
-                cap = cv2.VideoCapture(self._deviceIndex, backend)
-            if cap is None or not cap.isOpened():
-                continue
-
-            lastOpenedCap = cap
-            lastBackend = backend
-
-            self._configureCapture(cap)
-
-            # Prime the capture and validate the layout.
-            ok = False
-            for attempt in range(5):
-                ret, frame = cap.read()
-                if not ret:
-                    self.logger.debug(f"Backend {backend} attempt {attempt}: failed to read frame")
-                    continue
-                self.logger.debug(f"Backend {backend} attempt {attempt}: frame shape={frame.shape}, dtype={frame.dtype}")
-                imdata, thdata = self._splitFrameData(frame, logWarnings=False)
-                if imdata is not None and thdata is not None and thdata.ndim == 3 and thdata.shape[2] == 2:
-                    self.logger.debug(f"Backend {backend} SUCCESS: thermal data shape={thdata.shape}")
-                    ok = True
-                    break
-
-            if ok:
-                self._captureBackend = backend
-                return cap
-
-            cap.release()
-
-        # If we got here, nothing produced a usable raw frame.
-        if lastOpenedCap is not None:
-            lastOpenedCap.release()
-        raise RuntimeError(
-            f"Opened device index {self._deviceIndex} but could not obtain a raw YUY2 frame (2-channel). "
-            f"Tried backends: {backends}. "
-            "This usually means OpenCV is converting to BGR/MJPG, which breaks thermal temperature decoding."
-        )
+        imdata, thdata = splitFrameData(
+            frame,
+            self._deviceInfo,
+            self.logger,
+            logWarnings=logWarnings,
+            warningState=self._frameLayoutWarningState)
+        self._didLogFrameLayoutWarning = bool(
+            self._frameLayoutWarningState.get("didLogFrameLayoutWarning"))
+        return imdata, thdata
 
     def run(self):
         """
