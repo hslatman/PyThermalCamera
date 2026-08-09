@@ -242,14 +242,25 @@ class FfmpegFrameSource(FrameSource):
         self._isOpen = False
 
         if self._process is not None:
+            # Close the pipes first. Once we stop draining stdout, ffmpeg blocks writing to a
+            # full pipe and cannot service SIGTERM, so terminate() alone would stall until the
+            # timeout expires on every shutdown. Closing makes its next write fail so it exits.
+            for stream in (self._process.stdout, self._process.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except Exception:
+                    pass
+
             try:
                 if self._process.poll() is None:
                     self._process.terminate()
                     self._process.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
             except Exception as error:
-                self.logger.warning(f"Failed to terminate ffmpeg cleanly: {error}")
+                self.logger.warning(f"ffmpeg did not exit on terminate, killing it: {error}")
                 try:
                     self._process.kill()
+                    self._process.wait(timeout=PROCESS_SHUTDOWN_TIMEOUT_SECONDS)
                 except Exception:
                     pass
 
