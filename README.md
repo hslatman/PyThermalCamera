@@ -194,6 +194,22 @@ Two things differ from Windows and Linux:
 
 If you have your own ffmpeg build you would rather use, pass `--ffmpeg-path`.
 
+#### Orientation
+
+If you hold or mount the camera so the cable points somewhere other than the default,
+rotate the view to match. Set it at startup:
+
+```bash
+python main.py device devices/TS001.json --rotate 90
+```
+
+Accepted values are `0`, `90`, `180` and `270` degrees clockwise. You can also cycle
+through them while the program is running with the `g` key.
+
+Rotation applies to everything — the live view, snapshots and recordings — so what you
+see is what gets saved. It cannot be changed while a recording is in progress, because
+the video file is fixed to the frame size it was opened with.
+
 There are also optional flags/arguments that you can pass to help you choose different devices or models. To see them all and details, run the program with the `--help` flag.
 
 ### Running Tests
@@ -233,6 +249,8 @@ These keybindings can be changed easily in the `defaults/keybinds.py` file.
 - o : Toggle output mode (image data vs temperature data)
 - u : Cycle temperature unit
 - b : Toggle PiP raw data view
+- g : Rotate the view 90° clockwise (cannot be changed while recording)
+- p : Take a snapshot
 - q : Quit the program
 
 ## TODO

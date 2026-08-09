@@ -11,6 +11,7 @@ from src.enums.ColormapEnum import Colormap
 from src.controllers.guiController import GuiController
 from src.enums.TemperatureUnitEnum import TemperatureUnit, getSymbolFromTempUnit
 from src.helpers.conversions import convertTemperatureDeltaForDisplay, convertTemperatureForDisplay
+from src.helpers.rotation import cycleQuarterTurns, rotateFrameData
 from src.models.deviceinfo import DeviceInfo
 from src.models.envinfo import EnvInfo
 
@@ -22,7 +23,8 @@ class ThermalCameraController:
                  environment: EnvInfo = EnvInfo(),
                  mediaOutputPath: str = DEFAULT_MEDIA_OUTPUT_PATH,
                  temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
-                 ffmpegPath: str | None = None):
+                 ffmpegPath: str | None = None,
+                 rotationQuarterTurns: int = DEFAULT_ROTATION_QUARTER_TURNS):
         self.logger = logger
         self.logger.info(f"Initializing ThermalCameraController for device '{device.name}' at index {device_index}")
         
@@ -62,7 +64,8 @@ class ThermalCameraController:
             , width=self._deviceInfo.specs.imaging.ir_resolution_width_px
             , height=self._deviceInfo.specs.imaging.ir_resolution_height_px
             , temperatureUnit=self._temperatureUnit
-            , reverseOutput=self._deviceInfo.misc.reverse_output)
+            , reverseOutput=self._deviceInfo.misc.reverse_output
+            , rotationQuarterTurns=rotationQuarterTurns)
         
         # Capture init
         self._ffmpegPath = ffmpegPath
@@ -122,6 +125,7 @@ class ThermalCameraController:
         print(f'{KEY_TOGGLE_TEMP_UNIT} : Toggle Celsius/Fahrenheit')
         print(f'{KEY_TOGGLE_OUTPUT_MODE} : Swap Frame Halves (fixes wrong half displaying)')
         print(f'{KEY_TOGGLE_PIP} : Toggle Picture-in-Picture Window')
+        print(f'{KEY_ROTATE} : Rotate the view 90 degrees clockwise (cannot change while recording)')
         print(f'{KEY_QUIT} : Quit')
 
     @staticmethod
@@ -170,6 +174,20 @@ class ThermalCameraController:
             self.logger.info("Stopped recording.")
             self._guiController.recordingDuration = DEFAULT_RECORDING_DURATION
 
+        ### ORIENTATION
+        if keyPress == ord(KEY_ROTATE): # Rotate the view a quarter turn clockwise
+            if self._isRecording:
+                # A VideoWriter is fixed to the frame size it was opened with, and a quarter
+                # turn swaps width and height, so frames would be silently dropped mid-file.
+                self.logger.warning("Ignoring rotation while recording; stop the recording first.")
+            else:
+                self._guiController.rotationQuarterTurns = cycleQuarterTurns(
+                    self._guiController.rotationQuarterTurns)
+                self._guiController.resizeWindowToOutput()
+                self.logger.info(
+                    "Rotation changed to %d degrees.",
+                    self._guiController.rotationQuarterTurns * 90)
+
         if keyPress == ord(KEY_SNAPSHOT): # Take a snapshot
             self._guiController.last_snapshot_time = self._snapshot(img)
 
@@ -185,7 +203,7 @@ class ThermalCameraController:
             f"{self._mediaOutputPath}/{currentTimeStr}-output.avi",
             cv2.VideoWriter_fourcc(*'YUY2'),
             self._deviceInfo.specs.imaging.frame_rate_hz,
-            (self._guiController.scaledWidth, self._guiController.scaledHeight))
+            (self._guiController.outputWidth, self._guiController.outputHeight))
         return self._videoOut
     
     def _snapshot(self, img):
@@ -332,6 +350,10 @@ class ThermalCameraController:
                 # Determine which data to use for temperature calculations
                 # If swapped, the thermal data is in what we're calling 'imdata'
                 temp_data = imdata if self._guiController.reverseOutput else thdata
+
+                # Rotate the readings the same way the picture is rotated, so the floating
+                # minimum and maximum markers land on the right spot in the displayed frame.
+                temp_data = rotateFrameData(temp_data, self._guiController.rotationQuarterTurns)
                 
                 # Find the average temperature in the frame
                 self._avgTemp = self.calculateAverageTemperature(temp_data)

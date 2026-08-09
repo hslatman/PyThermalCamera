@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 from src.defaults.values import DEFAULT_VIDEO_DEVICE_INDEX
+from src.defaults.gui_values import VALID_ROTATION_DEGREES
 
 def addGlobalArgs(parser: ArgumentParser) -> None:
     """Adds the global options/args so they can be reused on main and subparsers."""
@@ -12,6 +13,14 @@ def addGlobalArgs(parser: ArgumentParser) -> None:
         , type=int
         , default=DEFAULT_VIDEO_DEVICE_INDEX
         , help=f"Index of the video capture device. On Windows and Linux this is the OpenCV device index; on macOS it is the AVFoundation device index, which is often not 0. Run the 'cameras' subcommand on macOS to see the indices. Default is {DEFAULT_VIDEO_DEVICE_INDEX}.")
+
+    parser.add_argument(
+        "--rotate"
+        , dest="rotate"
+        , type=int
+        , choices=list(VALID_ROTATION_DEGREES)
+        , default=0
+        , help="Rotate the view clockwise by this many degrees, to match how you hold the camera. Can also be cycled while running with the rotate key. Default is 0.")
 
     parser.add_argument(
         "--ffmpeg-path"

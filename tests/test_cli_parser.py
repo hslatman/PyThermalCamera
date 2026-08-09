@@ -29,6 +29,23 @@ class CliParserTests(unittest.TestCase):
 
         self.assertEqual(args.ffmpeg_path, "/usr/local/bin/ffmpeg")
 
+    def test_rotate_defaults_to_zero(self):
+        args = self.parser.parse_args(["device", "devices/TS001.json"])
+
+        self.assertEqual(args.rotate, 0)
+
+    def test_rotate_accepts_right_angles(self):
+        for degrees in (0, 90, 180, 270):
+            with self.subTest(degrees=degrees):
+                args = self.parser.parse_args(
+                    ["device", "devices/TS001.json", "--rotate", str(degrees)])
+
+                self.assertEqual(args.rotate, degrees)
+
+    def test_rotate_rejects_other_angles(self):
+        with self.assertRaises(SystemExit):
+            self.parser.parse_args(["device", "devices/TS001.json", "--rotate", "45"])
+
     def test_device_index_is_parsed(self):
         args = self.parser.parse_args(["device", "devices/TS001.json", "-i", "1"])
 

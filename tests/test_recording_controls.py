@@ -12,7 +12,7 @@ if PROJECT_ROOT not in sys.path:
 from src.capture.frameassembly import frameSizeBytes
 from src.capture.ffmpegsource import FfmpegFrameSource
 from src.controllers.thermalcameracontroller import ThermalCameraController
-from src.defaults.keybinds import KEY_RECORD, KEY_STOP
+from src.defaults.keybinds import KEY_RECORD, KEY_ROTATE, KEY_STOP
 from src.models.deviceinfo import DeviceInfo
 
 TS001_JSON_PATH = os.path.join(PROJECT_ROOT, "devices", "TS001.json")
@@ -32,9 +32,16 @@ class StubGuiController:
         self.last_snapshot_time = None
         self.scaledWidth = 256
         self.scaledHeight = 192
+        self.outputWidth = 256
+        self.outputHeight = 192
+        self.rotationQuarterTurns = 0
+        self.resizeCalls = 0
 
     def handleKeyPresses(self, keyPress, deviceInfo):
         pass
+
+    def resizeWindowToOutput(self):
+        self.resizeCalls += 1
 
 class StubVideoWriter:
     def __init__(self):
@@ -97,6 +104,34 @@ class RecordingControlTests(unittest.TestCase):
         self.pressKey(KEY_STOP)
 
         self.assertFalse(self.controller._isRecording)
+
+class RotationControlTests(RecordingControlTests):
+    def test_rotate_key_cycles_orientation(self):
+        for expected in (1, 2, 3, 0):
+            self.pressKey(KEY_ROTATE)
+            self.assertEqual(self.controller._guiController.rotationQuarterTurns, expected)
+
+    def test_rotate_key_resizes_the_window(self):
+        self.pressKey(KEY_ROTATE)
+
+        self.assertEqual(self.controller._guiController.resizeCalls, 1)
+
+    def test_rotation_is_refused_while_recording(self):
+        # A VideoWriter is fixed to its opening frame size, so a quarter turn mid-recording
+        # would silently drop every frame.
+        self.pressKey(KEY_RECORD)
+        self.pressKey(KEY_ROTATE)
+
+        self.assertEqual(self.controller._guiController.rotationQuarterTurns, 0)
+        self.assertEqual(self.controller._guiController.resizeCalls, 0)
+
+    def test_rotation_works_again_after_recording_stops(self):
+        self.pressKey(KEY_RECORD)
+        self.pressKey(KEY_ROTATE)
+        self.pressKey(KEY_STOP)
+        self.pressKey(KEY_ROTATE)
+
+        self.assertEqual(self.controller._guiController.rotationQuarterTurns, 1)
 
 class CaptureShutdownTests(unittest.TestCase):
     """Releasing a source must not raise inside its worker threads."""

@@ -13,6 +13,7 @@ from src.capture.errors import CaptureError
 from src.capture.ffmpegbinary import resolveFfmpegPath
 from src.models.deviceinfo import DeviceInfo
 from src.models.envinfo import EnvInfo
+from src.helpers.rotation import degreesToQuarterTurns
 from src.parsers.cli_parser import createParser
 from src.defaults.values import DEFAULT_LOG_LEVEL, DEFAULT_VIDEO_DEVICE_INDEX
 from src.defaults.devices import printAllSupportedDevices
@@ -108,6 +109,7 @@ def main():
         , device_index=device_index
         , logger=logger.getChild("ThermalCameraController")
         , ffmpegPath=getattr(args, 'ffmpeg_path', None)
+        , rotationQuarterTurns=degreesToQuarterTurns(getattr(args, 'rotate', 0))
     )
     
     # Print the all info needed on startup
