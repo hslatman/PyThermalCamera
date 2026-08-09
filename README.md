@@ -259,3 +259,10 @@ These keybindings can be changed easily in the `defaults/keybinds.py` file.
 - Threading, especially on low speed (but multicore) architectures like the Pi!
 - Add graphing
 - Ability to arbitrarily measure points.
+- Fix min/max temperature selection to use the full 16-bit reading.
+  `calculateMaximumTemperature` and `calculateMinimumTemperature` run `argmax`/`argmin`
+  on the high byte alone, then read whichever low byte happens to sit at the first
+  match. Pixels tie on the high byte constantly and ties resolve by raster order, so the
+  reported extreme can be off by up to ~4°C and shifts when the frame is rotated. Both
+  should search the full `byte0 + (byte1 << 8)` value. Affects all platforms. A good
+  regression test is that min and max are invariant under `--rotate`.
