@@ -1,23 +1,38 @@
 import os
 import sys
+import logging
 import unittest
 import numpy as np
-from controllers.thermalcameracontroller import ThermalCameraController
-from enums.TemperatureUnitEnum import TemperatureUnit
-from helpers.conversions import convertTemperatureDeltaForDisplay, convertTemperatureForDisplay
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SRC_ROOT = os.path.join(PROJECT_ROOT, "src")
 
-if SRC_ROOT not in sys.path:
-    sys.path.insert(0, SRC_ROOT)
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from src.controllers.thermalcameracontroller import ThermalCameraController
+from src.enums.TemperatureUnitEnum import TemperatureUnit
+from src.helpers.conversions import convertTemperatureDeltaForDisplay, convertTemperatureForDisplay
+from src.models.deviceinfo import DeviceInfo
+
+TS001_JSON_PATH = os.path.join(PROJECT_ROOT, "devices", "TS001.json")
+
+def createSilentLogger(name: str) -> logging.Logger:
+    """Builds a logger that discards output, for use in tests."""
+    logger = logging.getLogger(name)
+    logger.handlers = [logging.NullHandler()]
+    logger.propagate = False
+    return logger
 
 class TemperatureCalculationTests(unittest.TestCase):
     def setUp(self):
         self.controller = ThermalCameraController.__new__(ThermalCameraController)
-        self.controller._width = 256
-        self.controller._height = 192
+        self.controller.logger = createSilentLogger("TemperatureCalculationTests")
+        self.controller._deviceInfo = DeviceInfo.createFromJson(TS001_JSON_PATH)
         self.controller._didLogFrameLayoutWarning = False
+        self.controller._frameLayoutWarningState = {}
+        self.controller._didLogThermalByteOrder = False
+        self._width = self.controller._deviceInfo.specs.imaging.ir_resolution_width_px
+        self._height = self.controller._deviceInfo.specs.imaging.ir_resolution_height_px
 
     def test_normalize_temperature(self):
         normalized = self.controller.normalizeTemperature(rawTemp=19200)
@@ -76,13 +91,13 @@ class TemperatureCalculationTests(unittest.TestCase):
 
     def test_split_frame_data_handles_padded_flattened_buffer(self):
         paddedWidth = 264
-        totalRows = self.controller._height * 2
+        totalRows = self._height * 2
         flatSize = totalRows * paddedWidth * 2
         frame = np.zeros((1, flatSize), dtype=np.uint8)
 
         # Lower half contains thermal data; write center thermal bytes for expected raw temp.
-        thermalCenterRow = self.controller._height + (self.controller._height // 2)
-        thermalCenterCol = self.controller._width // 2
+        thermalCenterRow = self._height + (self._height // 2)
+        thermalCenterCol = self._width // 2
         baseIndex = ((thermalCenterRow * paddedWidth) + thermalCenterCol) * 2
         frame[0, baseIndex] = 10
         frame[0, baseIndex + 1] = 2

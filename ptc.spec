@@ -1,10 +1,16 @@
 # -*- mode: python ; coding: utf-8 -*-
-import shutil, os
+import shutil, os, sys
+
+# On macOS, capture runs through ffmpeg, so the binary has to travel with the app.
+extraBinaries = []
+if sys.platform == 'darwin':
+    import imageio_ffmpeg
+    extraBinaries.append((imageio_ffmpeg.get_ffmpeg_exe(), 'imageio_ffmpeg/binaries'))
 
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
+    binaries=extraBinaries,
     datas=[
         ('devices/TS001.json',          'devices')
         , ('devices/TS001.json',        'devices')
@@ -59,3 +65,18 @@ if os.path.exists(src):
     if os.path.exists(dst):
         shutil.rmtree(dst)
     shutil.move(src, dst)
+
+# macOS .app bundle. Running the plain executable from a terminal also works, in which
+# case the camera permission is granted to the terminal application instead.
+if sys.platform == 'darwin':
+    app = BUNDLE(
+        coll,
+        name='PyThermalCamera.app',
+        icon=None,
+        bundle_identifier='com.pythermalcamera.viewer',
+        info_plist={
+            'NSCameraUsageDescription': 'PyThermalCamera reads video and thermal data from a connected USB thermal camera.',
+            'CFBundleDisplayName': 'PyThermalCamera',
+            'LSBackgroundOnly': False,
+        },
+    )

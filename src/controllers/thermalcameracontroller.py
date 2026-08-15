@@ -2,6 +2,8 @@ import logging
 
 import cv2, time, os, sys, numpy as np
 from numpy.typing import NDArray
+from src.capture.factory import createFrameSource
+from src.capture.framelayout import splitFrameData
 from src.enums.ThermalByteOrderEnum import ThermalByteOrder
 from src.defaults.values import *
 from src.defaults.keybinds import *
@@ -9,6 +11,7 @@ from src.enums.ColormapEnum import Colormap
 from src.controllers.guiController import GuiController
 from src.enums.TemperatureUnitEnum import TemperatureUnit, getSymbolFromTempUnit
 from src.helpers.conversions import convertTemperatureDeltaForDisplay, convertTemperatureForDisplay
+from src.helpers.rotation import cycleQuarterTurns, rotateFrameData
 from src.models.deviceinfo import DeviceInfo
 from src.models.envinfo import EnvInfo
 
@@ -19,7 +22,9 @@ class ThermalCameraController:
                  device_index: int = DEFAULT_VIDEO_DEVICE_INDEX,
                  environment: EnvInfo = EnvInfo(),
                  mediaOutputPath: str = DEFAULT_MEDIA_OUTPUT_PATH,
-                 temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS):
+                 temperatureUnit: TemperatureUnit = TemperatureUnit.CELSIUS,
+                 ffmpegPath: str | None = None,
+                 rotationQuarterTurns: int = DEFAULT_ROTATION_QUARTER_TURNS):
         self.logger = logger
         self.logger.info(f"Initializing ThermalCameraController for device '{device.name}' at index {device_index}")
         
@@ -59,13 +64,15 @@ class ThermalCameraController:
             , width=self._deviceInfo.specs.imaging.ir_resolution_width_px
             , height=self._deviceInfo.specs.imaging.ir_resolution_height_px
             , temperatureUnit=self._temperatureUnit
-            , reverseOutput=self._deviceInfo.misc.reverse_output)
+            , reverseOutput=self._deviceInfo.misc.reverse_output
+            , rotationQuarterTurns=rotationQuarterTurns)
         
-        # OpenCV init
-        self._cap = None
+        # Capture init
+        self._ffmpegPath = ffmpegPath
+        self._frameSource = None
         self._videoOut = None
         self._didLogFrameLayoutWarning = False
-        self._captureBackend = None
+        self._frameLayoutWarningState: dict = {}
         self._didLogThermalByteOrder = False
 
         self.logger.info("ThermalCameraController initialized successfully")
@@ -118,6 +125,7 @@ class ThermalCameraController:
         print(f'{KEY_TOGGLE_TEMP_UNIT} : Toggle Celsius/Fahrenheit')
         print(f'{KEY_TOGGLE_OUTPUT_MODE} : Swap Frame Halves (fixes wrong half displaying)')
         print(f'{KEY_TOGGLE_PIP} : Toggle Picture-in-Picture Window')
+        print(f'{KEY_ROTATE} : Rotate the view 90 degrees clockwise (cannot change while recording)')
         print(f'{KEY_QUIT} : Quit')
 
     @staticmethod
@@ -151,14 +159,34 @@ class ThermalCameraController:
             self._guiController.temperatureUnitSymbol = self._temperatureUnitSymbol
         
         ### RECORDING/MEDIA CONTROLS
-        if keyPress == ord(KEY_RECORD) and self._isRecording == False: # Start recording
+        if keyPress == ord(KEY_RECORD) and not self._isRecording: # Start recording
             self._videoOut = self._record()
-            self._isRecording = DEFAULT_RECORDING_STATE
+            self._isRecording = True
             self._guiController.recordingStartTime = time.time()
-            
-        if keyPress == ord(KEY_STOP): # Stop recording
-            self._isRecording = not DEFAULT_RECORDING_STATE
+
+        if keyPress == ord(KEY_STOP) and self._isRecording: # Stop recording
+            self._isRecording = False
+            # Release the writer here rather than only on quit, otherwise the AVI is not
+            # finalized until the program exits and a stopped recording stays unplayable.
+            if self._videoOut is not None:
+                self._videoOut.release()
+                self._videoOut = None
+            self.logger.info("Stopped recording.")
             self._guiController.recordingDuration = DEFAULT_RECORDING_DURATION
+
+        ### ORIENTATION
+        if keyPress == ord(KEY_ROTATE): # Rotate the view a quarter turn clockwise
+            if self._isRecording:
+                # A VideoWriter is fixed to the frame size it was opened with, and a quarter
+                # turn swaps width and height, so frames would be silently dropped mid-file.
+                self.logger.warning("Ignoring rotation while recording; stop the recording first.")
+            else:
+                self._guiController.rotationQuarterTurns = cycleQuarterTurns(
+                    self._guiController.rotationQuarterTurns)
+                self._guiController.resizeWindowToOutput()
+                self.logger.info(
+                    "Rotation changed to %d degrees.",
+                    self._guiController.rotationQuarterTurns * 90)
 
         if keyPress == ord(KEY_SNAPSHOT): # Take a snapshot
             self._guiController.last_snapshot_time = self._snapshot(img)
@@ -174,8 +202,8 @@ class ThermalCameraController:
         self._videoOut = cv2.VideoWriter(
             f"{self._mediaOutputPath}/{currentTimeStr}-output.avi",
             cv2.VideoWriter_fourcc(*'YUY2'),
-            self._deviceInfo.fps,
-            (self._guiController.scaledWidth, self._guiController.scaledHeight))
+            self._deviceInfo.specs.imaging.frame_rate_hz,
+            (self._guiController.outputWidth, self._guiController.outputHeight))
         return self._videoOut
     
     def _snapshot(self, img):
@@ -277,135 +305,15 @@ class ThermalCameraController:
         """
         Splits frame into visible-image and thermal-data halves, handling backend-specific layouts.
         """
-        self.logger.debug(f"Splitting frame data with shape {frame.shape} and dtype {frame.dtype}")
-        if frame is None or frame.size == 0:
-            self.logger.warning("Received empty frame. Cannot split frame data.")
-            return None, None
-
-        parsedFrame = frame
-
-        # If OpenCV has already converted to BGR/RGB (3 channels) we can no longer recover thermal bytes.
-        # Fail fast with a clear warning rather than producing nonsense temperatures.
-        if parsedFrame.ndim == 3 and parsedFrame.shape[2] != 2:
-            if logWarnings and not self._didLogFrameLayoutWarning:
-                self.logger.warning(
-                    "OpenCV returned a converted frame (not raw YUY2). "
-                    f"shape={parsedFrame.shape}, dtype={parsedFrame.dtype}. "
-                    "Thermal bytes are not available; try a different backend (DSHOW vs MSMF) or disable RGB conversion."
-                )
-                self._didLogFrameLayoutWarning = True
-            return None, None
-
-        totalRows = self._deviceInfo.specs.imaging.ir_resolution_height_px * 2
-
-        # Some Linux/V4L2 paths can expose packed YUY2 as a 2D uint16 image
-        # where each uint16 encodes the two bytes we need for thermal decoding.
-        if parsedFrame.ndim == 2 and parsedFrame.dtype == np.uint16:
-            rows, cols = parsedFrame.shape
-            if rows >= totalRows and cols >= self._deviceInfo.specs.imaging.ir_resolution_width_px:
-                parsedFrame = parsedFrame.view(np.uint8).reshape(rows, cols, 2)
-
-        # Some backends return flattened buffers (often with padded row stride).
-        if parsedFrame.ndim == 2:
-            flattened = parsedFrame.reshape(-1)
-            if flattened.size % totalRows == 0:
-                bytesPerRow = flattened.size // totalRows
-                if bytesPerRow % 2 == 0:
-                    pixelsPerRow = bytesPerRow // 2
-                    if pixelsPerRow >= self._deviceInfo.specs.imaging.ir_resolution_width_px:
-                        parsedFrame = flattened.reshape((totalRows, pixelsPerRow, 2))
-                        parsedFrame = parsedFrame[:, :self._deviceInfo.specs.imaging.ir_resolution_width_px, :]
-
-        if parsedFrame.ndim == 3 and parsedFrame.shape[0] >= totalRows:
-            imageData = parsedFrame[:self._deviceInfo.specs.imaging.ir_resolution_height_px, :, :]
-            thermalData = parsedFrame[self._deviceInfo.specs.imaging.ir_resolution_height_px:self._deviceInfo.specs.imaging.ir_resolution_height_px * 2, :, :]
-            return imageData, thermalData
-
-        if parsedFrame.ndim == 3 and parsedFrame.shape[0] >= 2:
-            imageData, thermalData = np.array_split(parsedFrame, 2, axis=0)
-            return imageData, thermalData
-
-        if logWarnings and not self._didLogFrameLayoutWarning:
-            self.logger.warning(f"Unsupported frame layout from OpenCV: shape={parsedFrame.shape}, dtype={parsedFrame.dtype}")
-            self._didLogFrameLayoutWarning = True
-
-        return None, None
-
-    def _configureCapture(self, cap: cv2.VideoCapture) -> None:
-        """Apply capture properties required to preserve thermal bytes."""
-        self.logger.info(f"Configuring video capture with backend {self._captureBackend} to preserve thermal data")
-
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'YUY2'))
-        # Keep raw bytes; many platforms treat any non-zero as True.
-        cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._deviceInfo.specs.imaging.ir_resolution_width_px)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._deviceInfo.specs.imaging.ir_resolution_height_px * 2)
-        cap.set(cv2.CAP_PROP_FPS, self._deviceInfo.specs.imaging.frame_rate_hz)
-
-    def _openCapture(self) -> cv2.VideoCapture:
-        """
-        Opens the video capture and verifies we can read raw (2-channel) frames.
-
-        On Windows especially, some backends ignore CAP_PROP_CONVERT_RGB and return 3-channel BGR,
-        which destroys the thermal data. We probe a few backends and only accept one that yields
-        a splittable frame with a 2-channel layout.
-        """
-        self.logger.info("Opening video capture and searching for a backend that provides raw thermal data frames")
-
-        backends: list[int]
-        if sys.platform.startswith("win"):
-            backends = [cv2.CAP_DSHOW, cv2.CAP_MSMF, cv2.CAP_ANY]
-        elif self._env.isPi:
-            # Prefer V4L2 on Pi/Linux to preserve raw YUY2 bytes.
-            backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
-        else:
-            backends = [cv2.CAP_V4L2, cv2.CAP_ANY]
-
-        lastOpenedCap: cv2.VideoCapture | None = None
-        lastBackend: int | None = None
-
-        for backend in backends:
-            if self._env.isPi:
-                # On the Pi, we have to use the V4L2 backend to get raw frames
-                cap = cv2.VideoCapture(f"/dev/video{self._deviceIndex}", backend)
-            else:
-                cap = cv2.VideoCapture(self._deviceIndex, backend)
-            if cap is None or not cap.isOpened():
-                continue
-
-            lastOpenedCap = cap
-            lastBackend = backend
-
-            self._configureCapture(cap)
-
-            # Prime the capture and validate the layout.
-            ok = False
-            for attempt in range(5):
-                ret, frame = cap.read()
-                if not ret:
-                    self.logger.debug(f"Backend {backend} attempt {attempt}: failed to read frame")
-                    continue
-                self.logger.debug(f"Backend {backend} attempt {attempt}: frame shape={frame.shape}, dtype={frame.dtype}")
-                imdata, thdata = self._splitFrameData(frame, logWarnings=False)
-                if imdata is not None and thdata is not None and thdata.ndim == 3 and thdata.shape[2] == 2:
-                    self.logger.debug(f"Backend {backend} SUCCESS: thermal data shape={thdata.shape}")
-                    ok = True
-                    break
-
-            if ok:
-                self._captureBackend = backend
-                return cap
-
-            cap.release()
-
-        # If we got here, nothing produced a usable raw frame.
-        if lastOpenedCap is not None:
-            lastOpenedCap.release()
-        raise RuntimeError(
-            f"Opened device index {self._deviceIndex} but could not obtain a raw YUY2 frame (2-channel). "
-            f"Tried backends: {backends}. "
-            "This usually means OpenCV is converting to BGR/MJPG, which breaks thermal temperature decoding."
-        )
+        imdata, thdata = splitFrameData(
+            frame,
+            self._deviceInfo,
+            self.logger,
+            logWarnings=logWarnings,
+            warningState=self._frameLayoutWarningState)
+        self._didLogFrameLayoutWarning = bool(
+            self._frameLayoutWarningState.get("didLogFrameLayoutWarning"))
+        return imdata, thdata
 
     def run(self):
         """
@@ -414,18 +322,20 @@ class ThermalCameraController:
         self.logger.info("Beginning ThermalCameraController run.")
         
         # Initialize video
-        self._cap = self._openCapture()
-        if self._cap is None or not self._cap.isOpened():
-            self.logger.critical(f"Failed to open video capture on device index {self._deviceIndex}. No backends produced a usable raw frame.")
-            raise RuntimeError(f"Failed to open video device index {self._deviceIndex}")
-        # Ensure our settings are applied even if the backend changes behavior after opening.
-        self._configureCapture(self._cap)
+        self._frameSource = createFrameSource(
+            deviceInfo=self._deviceInfo,
+            deviceIndex=self._deviceIndex,
+            environment=self._env,
+            logger=self.logger,
+            ffmpegPath=self._ffmpegPath)
+        self._frameSource.open()
+        self.logger.info(f"Capture opened using the {self._frameSource.backendName} backend.")
 
         # Start main runtime loop
         self.logger.info("Starting main runtime loop")
-        while(self._cap.isOpened()):
-            ret, frame = self._cap.read()
-            if ret == True:
+        while self._frameSource.isOpen:
+            frame = self._frameSource.read()
+            if frame is not None:
                 # Split frame into two parts: image data and thermal data
                 imdata, thdata = self._splitFrameData(frame)
                 if imdata is None or thdata is None or thdata.size == 0:
@@ -440,6 +350,10 @@ class ThermalCameraController:
                 # Determine which data to use for temperature calculations
                 # If swapped, the thermal data is in what we're calling 'imdata'
                 temp_data = imdata if self._guiController.reverseOutput else thdata
+
+                # Rotate the readings the same way the picture is rotated, so the floating
+                # minimum and maximum markers land on the right spot in the displayed frame.
+                temp_data = rotateFrameData(temp_data, self._guiController.rotationQuarterTurns)
                 
                 # Find the average temperature in the frame
                 self._avgTemp = self.calculateAverageTemperature(temp_data)
@@ -480,6 +394,7 @@ class ThermalCameraController:
                     self.logger.info("Quit key pressed. Exiting main loop.")
                     if self._isRecording == True:
                         self._videoOut.release()
+                    self._frameSource.release()
                     return
 
                 self._checkForKeyPress(keyPress=keyPress, img=heatmap)

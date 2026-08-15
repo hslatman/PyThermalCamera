@@ -8,7 +8,12 @@ Forked by Riley Meyerkorth on 17 January 2025 to modernize and clean up the prog
 
 import logging, cv2.utils.logging, os, sys
 from datetime import datetime
+from src.capture.devicelist import listMacosCameras
+from src.capture.errors import CaptureError
+from src.capture.ffmpegbinary import resolveFfmpegPath
 from src.models.deviceinfo import DeviceInfo
+from src.models.envinfo import EnvInfo
+from src.helpers.rotation import degreesToQuarterTurns
 from src.parsers.cli_parser import createParser
 from src.defaults.values import DEFAULT_LOG_LEVEL, DEFAULT_VIDEO_DEVICE_INDEX
 from src.defaults.devices import printAllSupportedDevices
@@ -42,6 +47,27 @@ def main():
         case "list":
             logger.info("Listing all supported devices from devices folder.")
             printAllSupportedDevices()
+            return
+        case "cameras":
+            logger.info("Listing connected video capture devices.")
+            env = EnvInfo()
+            if not env.isMac:
+                print("Listing capture devices is currently only supported on macOS.")
+                print("On Windows and Linux, try device indices starting from 0 with --device-index.")
+                return
+            try:
+                cameras = listMacosCameras(resolveFfmpegPath(getattr(args, "ffmpeg_path", None)))
+            except CaptureError as error:
+                logger.error(f"Failed to list capture devices: {error}")
+                print(f"Error: {error}")
+                return
+            if not cameras:
+                print("No video capture devices were found.")
+                return
+            print("Connected video capture devices:")
+            for camera in cameras:
+                print(f"  [{camera.index}] {camera.name}")
+            print("\nPass the index of your thermal camera with --device-index.")
             return
         case "device":
             json_path = getattr(args, 'json_path', None)
@@ -82,6 +108,8 @@ def main():
         device=device_info
         , device_index=device_index
         , logger=logger.getChild("ThermalCameraController")
+        , ffmpegPath=getattr(args, 'ffmpeg_path', None)
+        , rotationQuarterTurns=degreesToQuarterTurns(getattr(args, 'rotate', 0))
     )
     
     # Print the all info needed on startup

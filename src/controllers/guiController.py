@@ -5,6 +5,7 @@ from src.enums.TemperatureUnitEnum import TemperatureUnit, getSymbolFromTempUnit
 from src.models.deviceinfo import DeviceInfo
 from src.defaults.values import *
 from src.enums.ColormapEnum import Colormap
+from src.helpers.rotation import normalizeQuarterTurns, rotateImage, rotatedDimensions
 
 class GuiController:
     def __init__(self
@@ -19,7 +20,8 @@ class GuiController:
                  , threshold: int = DEFAULT_THRESHOLD
                  , temperatureUnit: TemperatureUnit = DEFAULT_TEMPERATURE_UNIT
                  , temperatureUnitSymbol: str = DEFAULT_TEMPERATURE_UNIT_SYMBOL
-                 , reverseOutput: bool = False):
+                 , reverseOutput: bool = False
+                 , rotationQuarterTurns: int = DEFAULT_ROTATION_QUARTER_TURNS):
         self.logger = logger
         self.logger.info("Initializing GUIController.")
 
@@ -35,11 +37,12 @@ class GuiController:
         self.temperatureUnitSymbol = temperatureUnitSymbol
         self._temperatureUnit = temperatureUnit
         self.reverseOutput = reverseOutput
+        self.rotationQuarterTurns = normalizeQuarterTurns(rotationQuarterTurns)
 
         # Calculated properties
         self.scaledWidth = int(self.width*self.scale)
         self.scaledHeight = int(self.height*self.scale)
-        
+
         # States
         self.isHudVisible: bool = DEFAULT_HUD_VISIBLE
         self.isFullscreen: bool = DEFAULT_FULLSCREEN
@@ -56,11 +59,32 @@ class GuiController:
         
         # Initialize the GUI
         cv2.namedWindow(self.windowTitle, cv2.WINDOW_GUI_NORMAL)
-        cv2.resizeWindow(self.windowTitle, self.scaledWidth, self.scaledHeight)
+        cv2.resizeWindow(self.windowTitle, self.outputWidth, self.outputHeight)
 
         self.logger.info("GUIController initialized with window title: %s, width: %d, height: %d, scale: %d, colormap: %s, contrast: %.1f, blur radius: %d, threshold: %d, temperature unit symbol: %s",
                          self.windowTitle, self.width, self.height, self.scale, self.colormap.name, self.contrast, self.blurRadius, self.threshold, self.temperatureUnitSymbol)
         
+    @property
+    def outputWidth(self) -> int:
+        """
+        Width of the finished frame, after rotation. Quarter turns swap width and height.
+        """
+        return rotatedDimensions(self.scaledWidth, self.scaledHeight, self.rotationQuarterTurns)[0]
+
+    @property
+    def outputHeight(self) -> int:
+        """
+        Height of the finished frame, after rotation. Quarter turns swap width and height.
+        """
+        return rotatedDimensions(self.scaledWidth, self.scaledHeight, self.rotationQuarterTurns)[1]
+
+    def resizeWindowToOutput(self) -> None:
+        """
+        Resizes the window to match the current output dimensions, after a rotation changes them.
+        """
+        if not self.isFullscreen:
+            cv2.resizeWindow(self.windowTitle, self.outputWidth, self.outputHeight)
+
     def updateRecordingStats(self):
         """
         Updates the recording stats.
@@ -99,7 +123,7 @@ class GuiController:
             self.scaledWidth = deviceInfo.specs.imaging.ir_resolution_width_px*self.scale
             self.scaledHeight = deviceInfo.specs.imaging.ir_resolution_height_px*self.scale
             if self.isFullscreen == False:
-                cv2.resizeWindow(self.windowTitle, self.scaledWidth, self.scaledHeight)
+                cv2.resizeWindow(self.windowTitle, self.outputWidth, self.outputHeight)
 
             self.logger.info("Scale increased. New value: %d", self.scale)
         if keyPress == ord(KEY_DECREASE_SCALE): # Decrease scale
@@ -109,7 +133,7 @@ class GuiController:
             self.scaledWidth = deviceInfo.specs.imaging.ir_resolution_width_px*self.scale
             self.scaledHeight = deviceInfo.specs.imaging.ir_resolution_height_px*self.scale
             if self.isFullscreen == False:
-                cv2.resizeWindow(self.windowTitle, self.scaledWidth,self.scaledHeight)
+                cv2.resizeWindow(self.windowTitle, self.outputWidth,self.outputHeight)
 
             self.logger.info("Scale decreased. New value: %d", self.scale)
 
@@ -124,7 +148,7 @@ class GuiController:
             self.isFullscreen = not DEFAULT_FULLSCREEN
             cv2.namedWindow(self.windowTitle, cv2.WINDOW_GUI_NORMAL)
             cv2.setWindowProperty(self.windowTitle, cv2.WND_PROP_AUTOSIZE, cv2.WINDOW_GUI_NORMAL)
-            cv2.resizeWindow(self.windowTitle, self.scaledWidth, self.scaledHeight)
+            cv2.resizeWindow(self.windowTitle, self.outputWidth, self.outputHeight)
 
             self.logger.info("Windowed mode enabled.")
 
@@ -230,7 +254,7 @@ class GuiController:
         cv2.putText(
             img,
             str(temp)+' '+self.temperatureUnitSymbol,
-            (int(self.scaledWidth/2)+10, int(self.scaledHeight/2)-10),
+            (int(self.outputWidth/2)+10, int(self.outputHeight/2)-10),
             self._font,
             0.45,
             (0, 0, 0),
@@ -239,7 +263,7 @@ class GuiController:
         cv2.putText(
             img,
             str(temp)+' '+self.temperatureUnitSymbol,
-            (int(self.scaledWidth/2)+10, int(self.scaledHeight/2)-10),
+            (int(self.outputWidth/2)+10, int(self.outputHeight/2)-10),
             self._font,
             0.45,
             (0, 255, 255),
@@ -254,27 +278,27 @@ class GuiController:
         """
         cv2.line(
             img,
-            (int(self.scaledWidth/2),int(self.scaledHeight/2)+20),
-            (int(self.scaledWidth/2),int(self.scaledHeight/2)-20),
+            (int(self.outputWidth/2),int(self.outputHeight/2)+20),
+            (int(self.outputWidth/2),int(self.outputHeight/2)-20),
             (255,255,255),
             2) #vline
         cv2.line(
             img,
-            (int(self.scaledWidth/2)+20,int(self.scaledHeight/2)),
-            (int(self.scaledWidth/2)-20,int(self.scaledHeight/2)),
+            (int(self.outputWidth/2)+20,int(self.outputHeight/2)),
+            (int(self.outputWidth/2)-20,int(self.outputHeight/2)),
             (255,255,255),
             2) #hline
 
         cv2.line(
             img,
-            (int(self.scaledWidth/2),int(self.scaledHeight/2)+20),
-            (int(self.scaledWidth/2),int(self.scaledHeight/2)-20),
+            (int(self.outputWidth/2),int(self.outputHeight/2)+20),
+            (int(self.outputWidth/2),int(self.outputHeight/2)-20),
             (0,0,0),
             1) #vline
         cv2.line(
             img,
-            (int(self.scaledWidth/2)+20,int(self.scaledHeight/2)),
-            (int(self.scaledWidth/2)-20,int(self.scaledHeight/2)),
+            (int(self.outputWidth/2)+20,int(self.outputHeight/2)),
+            (int(self.outputWidth/2)-20,int(self.outputHeight/2)),
             (0,0,0),
             1) #hline
         
@@ -520,6 +544,10 @@ class GuiController:
         if self.blurRadius > 0:
             img = cv2.blur(img,(self.blurRadius, self.blurRadius))
 
+        # Rotate last, after scaling, so the interpolation still works on the native layout.
+        # Everything drawn on top of this (crosshairs, HUD, markers) uses outputWidth/outputHeight.
+        img = rotateImage(img, self.rotationQuarterTurns)
+
         return img
     
     def _overlayRawThermalData(self, img, thdata, is_swapped):
@@ -534,12 +562,12 @@ class GuiController:
             return img
         
         # Calculate PiP window size (roughly 1/3 of the main image)
-        pip_width = self.scaledWidth // 3
-        pip_height = self.scaledHeight // 3
+        pip_width = self.outputWidth // 3
+        pip_height = self.outputHeight // 3
         
         # Position in bottom-right corner with some padding
-        x_offset = self.scaledWidth - pip_width - 10
-        y_offset = self.scaledHeight - pip_height - 10
+        x_offset = self.outputWidth - pip_width - 10
+        y_offset = self.outputHeight - pip_height - 10
         
         # Try to display as YUY2 (convert from raw bytes)
         try:
@@ -556,6 +584,9 @@ class GuiController:
                 if thermal_bgr.shape[2] == 1:
                     thermal_bgr = cv2.cvtColor(thermal_bgr, cv2.COLOR_GRAY2BGR)
         
+        # Match the main view's orientation so the two do not disagree.
+        thermal_bgr = rotateImage(thermal_bgr, self.rotationQuarterTurns)
+
         # Resize to PiP dimensions
         pip_img = cv2.resize(thermal_bgr, (pip_width, pip_height), interpolation=cv2.INTER_CUBIC)
         

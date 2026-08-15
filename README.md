@@ -84,10 +84,12 @@ The following features have been implemented:
 
 - Windows 11 Pro
 - Raspbian (Trixie, Bookworm)
+- macOS 26 (Tahoe)
 
 #### Hardware/Arch
 
 - x64
+- Apple Silicon (arm64)
 - Raspberry Pi 5
 - Raspberry Pi 4b
 
@@ -134,6 +136,14 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
+macOS:
+
+```bash
+cd $REPO_ROOT
+python3 -m venv .venv
+source ./.venv/bin/activate
+```
+
 Then, to install all dependencies inside your virtual environment:
 
 ```bash
@@ -154,16 +164,67 @@ Where:
 - `VIDEO_INDEX` is the video index for the thermal camera device (i.e. 0 for `/dev/video0`, 1 for `/dev/video1`, etc.).
   - This is based on OpenCV's implementation. It's easier on Linux systems when you can use `v4l2`.
 
+#### macOS
+
+macOS needs no extra system packages — `pip install -r REQUIREMENTS.txt` installs
+everything, including the ffmpeg binary used for capture.
+
+Two things differ from Windows and Linux:
+
+1. **Camera permission.** macOS requires explicit camera access. The first run
+   prompts for it; the permission is granted to the *terminal application* you launch
+   from, not to Python. If capture fails with a permission error, enable your terminal
+   under System Settings > Privacy & Security > Camera and run it again.
+
+2. **The device index is not stable.** macOS enumerates cameras through AVFoundation,
+   which numbers them differently from OpenCV — and the numbering changes as cameras
+   connect and disconnect, so the thermal camera will not always have the same index.
+   Check it before each session with:
+
+   ```bash
+   python main.py cameras
+   ```
+
+   The thermal camera typically appears as `USB Camera`. Pass whichever index it
+   currently has:
+
+   ```bash
+   python main.py device devices/TS001.json -i 0
+   ```
+
+If you have your own ffmpeg build you would rather use, pass `--ffmpeg-path`.
+
+#### Orientation
+
+If you hold or mount the camera so the cable points somewhere other than the default,
+rotate the view to match. Set it at startup:
+
+```bash
+python main.py device devices/TS001.json --rotate 90
+```
+
+Accepted values are `0`, `90`, `180` and `270` degrees clockwise. You can also cycle
+through them while the program is running with the `g` key.
+
+Rotation applies to everything — the live view, snapshots and recordings — so what you
+see is what gets saved. It cannot be changed while a recording is in progress, because
+the video file is fixed to the frame size it was opened with.
+
 There are also optional flags/arguments that you can pass to help you choose different devices or models. To see them all and details, run the program with the `--help` flag.
 
 ### Running Tests
 
-<!-- TODO: add -->
-Tests are coming soon. Currently, they are hit or miss.
+Run the test suite from the project root:
+
+```bash
+python -m unittest discover -s tests -t . -v
+```
+
+All tests are hardware-free and do not need a camera connected.
 
 ### Building
 
-The app can also be built into an executable on Windows. This can be done by using the `ptc.spec` file and `pyinstaller`.
+The app can also be built into an executable on Windows and macOS. This can be done by using the `ptc.spec` file and `pyinstaller`.
 
 ```bash
 pyinstaller ptc.spec
@@ -188,6 +249,8 @@ These keybindings can be changed easily in the `defaults/keybinds.py` file.
 - o : Toggle output mode (image data vs temperature data)
 - u : Cycle temperature unit
 - b : Toggle PiP raw data view
+- g : Rotate the view 90° clockwise (cannot be changed while recording)
+- p : Take a snapshot
 - q : Quit the program
 
 ## TODO
@@ -196,3 +259,10 @@ These keybindings can be changed easily in the `defaults/keybinds.py` file.
 - Threading, especially on low speed (but multicore) architectures like the Pi!
 - Add graphing
 - Ability to arbitrarily measure points.
+- Fix min/max temperature selection to use the full 16-bit reading.
+  `calculateMaximumTemperature` and `calculateMinimumTemperature` run `argmax`/`argmin`
+  on the high byte alone, then read whichever low byte happens to sit at the first
+  match. Pixels tie on the high byte constantly and ties resolve by raster order, so the
+  reported extreme can be off by up to ~4°C and shifts when the frame is rotated. Both
+  should search the full `byte0 + (byte1 << 8)` value. Affects all platforms. A good
+  regression test is that min and max are invariant under `--rotate`.

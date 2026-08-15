@@ -19,6 +19,10 @@ SCALE_MAX: int = 5
 SCALE_MIN: int = 1
 SCALE_INCREMENT: int = 1
 
+# Rotation
+DEFAULT_ROTATION_QUARTER_TURNS: int = 0
+VALID_ROTATION_DEGREES: tuple[int, ...] = (0, 90, 180, 270)
+
 # Delays
 KEY_PRESS_DELAY: int = 1
 
